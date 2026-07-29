@@ -1,0 +1,94 @@
+version: "3.8"
+
+services:
+  # ==================== HDFS ====================
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    restart: unless-stopped
+    ports:
+      - "9870:9870"   # NameNode Web UI
+      - "9000:9000"   # HDFS RPC
+      - "8020:8020"   # HDFS NameNode
+    environment:
+      - CLUSTER_NAME=test-cluster
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - HDFS_CONF_dfs_replication=1
+      - HDFS_CONF_dfs_permissions_enabled=false
+    volumes:
+      - namenode_data:/hadoop/dfs/name
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9870/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - flink-hadoop
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    restart: unless-stopped
+    depends_on:
+      - namenode
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - HDFS_CONF_dfs_replication=1
+      - HDFS_CONF_dfs_permissions_enabled=false
+    volumes:
+      - datanode_data:/hadoop/dfs/data
+    networks:
+      - flink-hadoop
+
+  # ==================== Flink ====================
+  jobmanager:
+    image: flink:1.19-scala_2.12-java11
+    container_name: flink-jobmanager
+    restart: unless-stopped
+    ports:
+      - "8081:8081"   # Flink Web UI
+    environment:
+      - JOB_MANAGER_RPC_ADDRESS=jobmanager
+      # Hadoop 配置：让 Flink 能找到 HDFS
+      - HADOOP_CONF_DIR=/etc/hadoop
+      - HADOOP_CLASSPATH=/opt/hadoop-conf
+      # Flink 检查点/Savepoint 保存到 HDFS
+      - state.backend=rocksdb
+      - state.checkpoints.dir=hdfs://namenode:9000/flink-checkpoints
+      - state.savepoints.dir=hdfs://namenode:9000/flink-savepoints
+    volumes:
+      # 挂载 Hadoop 配置文件到 Flink 容器
+      - ./hadoop-conf:/etc/hadoop:ro
+    command: jobmanager
+    depends_on:
+      namenode:
+        condition: service_healthy
+    networks:
+      - flink-hadoop
+
+  taskmanager:
+    image: flink:1.19-scala_2.12-java11
+    container_name: flink-taskmanager
+    restart: unless-stopped
+    environment:
+      - JOB_MANAGER_RPC_ADDRESS=jobmanager
+      - HADOOP_CONF_DIR=/etc/hadoop
+      - HADOOP_CLASSPATH=/opt/hadoop-conf
+      - TASK_MANAGER_NUMBER_OF_TASK_SLOTS=2
+    volumes:
+      - ./hadoop-conf:/etc/hadoop:ro
+    command: taskmanager
+    depends_on:
+      - jobmanager
+      - namenode
+    networks:
+      - flink-hadoop
+
+volumes:
+  namenode_data:
+  datanode_data:
+
+networks:
+  flink-hadoop:
+    driver: bridge
